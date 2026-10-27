@@ -1,4 +1,6 @@
-import pygame
+# import pygame (might use it when I want it to look more videogame like)
+import pyqtgraph as pg
+import numpy as np
 
 class AudioBar:
     
@@ -20,5 +22,4 @@ class AudioBar:
         self.height += speed * dt
         #self.height = clamp(self.min_height, self.max_height, self.height)
     #def render(self, screen):
-        
-       
+

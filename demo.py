@@ -1,17 +1,25 @@
 import os, sys, stat, shutil, subprocess, threading, traceback
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import numpy as np
-import librosa
-import librosa.display
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QFileDialog,
+    QWidget,
+    QMessageBox,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QTextEdit,
+)
+from PySide6.QtCore import QTimer
+# button, file selector, messages
 
-import tkinter as tk
-from tkinter import filedialog, messagebox
-
+from utils import ensure_ffmpeg
 import analyze
+
 
 APP_TITLE = "UP Audio Visualizer"
 ABOUT_TEXT = (
@@ -23,92 +31,141 @@ AUDIO_FILTERS = [
     ("All files", "*.*"),
 ]
 
-# ---------- FFmpeg discovery (for MP3/OGG/M4A via audioread) ----------
-def _bundle_dir() -> Path:
-    if getattr(sys, "_MEIPASS", None):  # PyInstaller onefile/onedir
-        return Path(sys._MEIPASS)
-    if getattr(sys, "frozen", False):   # other freezers
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent  # running from source
-
-def ensure_ffmpeg(log=print) -> bool:
-    """Try to make ffmpeg/ffprobe available on PATH; return True if usable."""
-    IS_WIN = (os.name == "nt")
-    IS_MAC = (sys.platform == "darwin")
-
-    ffm = "ffmpeg.exe" if IS_WIN else "ffmpeg"
-    ffp = "ffprobe.exe" if IS_WIN else "ffprobe"
-
-    # Candidate dirs: next to script/exe, its parent, macOS Resources
-    dirs = []
-    bd = _bundle_dir()
-    dirs += [bd, bd.parent]
-    if IS_MAC:
-        dirs.append(bd.parent.parent / "Resources")
-
-    # If both binaries live in any candidate dir, prepend it to PATH
-    for d in dirs:
-        f1, f2 = d / ffm, d / ffp
-        if f1.exists() and f2.exists():
-            for p in (f1, f2):
-                try:
-                    mode = os.stat(p).st_mode
-                    if not (mode & stat.S_IXUSR):
-                        os.chmod(p, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-                except Exception:
-                    pass
-            os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
-            break
-
-    def _ok(cmd):
-        try:
-            subprocess.run([cmd, "-version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3)
-            return True
-        except Exception:
-            return False
-
-    has = _ok("ffmpeg") and _ok("ffprobe")
-    if has:
-        log("[✓] FFmpeg detected.")
-    else:
-        log("[!] FFmpeg not found; MP3/OGG/M4A decoding may fail. Install FFmpeg or place ffmpeg/ffprobe next to this script.")
-    return has
-
-# ---------- Analysis ----------
-
-
 # ---------- UI ----------
-class App(tk.Tk):
+class App(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.title(APP_TITLE)
-        self.geometry("760x360")
-        self.configure(bg="#1e1e1e")
+        self.setWindowTitle(APP_TITLE)
+        self.resize(860, 520)
+        self.setMinimumSize(680, 420)
+        self.setStyleSheet("""
+            QMainWindow {
+                background: #101719;
+            }
+            QMenuBar {
+                background: #101719;
+                color: #d9e7e5;
+                padding: 6px 10px;
+            }
+            QMenuBar::item:selected, QMenu::item:selected {
+                background: #1d3839;
+                color: #7de2d1;
+            }
+            QMenu {
+                background: #172326;
+                color: #d9e7e5;
+                border: 1px solid #2b4447;
+                padding: 6px;
+            }
+            QLabel#eyebrow {
+                color: #7de2d1;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            QLabel#title {
+                color: #f0f7f5;
+                font-size: 28px;
+                font-weight: 700;
+            }
+            QLabel#subtitle, QLabel#field_label {
+                color: #91a8a7;
+                font-size: 13px;
+            }
+            QLineEdit, QTextEdit {
+                background: #172326;
+                color: #e8f3f1;
+                border: 1px solid #2b4447;
+                border-radius: 8px;
+                padding: 10px;
+                selection-background-color: #2d817b;
+            }
+            QLineEdit:focus, QTextEdit:focus {
+                border: 1px solid #55c9b9;
+            }
+            QPushButton {
+                background: #55c9b9;
+                color: #0c1b1c;
+                border: none;
+                border-radius: 8px;
+                padding: 10px 18px;
+                font-weight: 700;
+            }
+            QPushButton:hover {
+                background: #7de2d1;
+            }
+            QPushButton:pressed {
+                background: #3ba99d;
+            }
+        """)
         self._build_menu()
         self._build_ui()
 
     def _build_menu(self):
-        m = tk.Menu(self)
-        helpm = tk.Menu(m, tearoff=0)
-        helpm.add_command(label="About", command=lambda: messagebox.showinfo("About", ABOUT_TEXT))
-        m.add_cascade(label="Help", menu=helpm)
-        self.config(menu=m)
+        help_menu = self.menuBar().addMenu("Help")
+        about_action = help_menu.addAction("About")
+        about_action.triggered.connect(self._show_about)
+
+    def _show_about(self):
+        QMessageBox.about(self, "About", ABOUT_TEXT)
 
     def _build_ui(self):
-       frame = tk.Frame(self, bg="#1e1e1e")
+        frame = QWidget(self)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(34, 28, 34, 34)
+        layout.setSpacing(14)
+
+        eyebrow = QLabel("AUDIO WORKSPACE")
+        eyebrow.setObjectName("eyebrow")
+        title = QLabel("UP Audio Visualizer")
+        title.setObjectName("title")
+        subtitle = QLabel("Choose a track to begin exploring its shape and energy.")
+        subtitle.setObjectName("subtitle")
+        layout.addWidget(eyebrow)
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+        layout.addSpacing(14)
+
+        file_row = QHBoxLayout()
+        file_row.setSpacing(10)
+        file_label = QLabel("AUDIO FILE")
+        file_label.setObjectName("field_label")
+        self.path_var = QLineEdit()
+        self.path_var.setPlaceholderText("Choose a WAV, MP3, FLAC or OGG file")
+        browse_button = QPushButton("Browse")
+        browse_button.clicked.connect(self._choose_file)
+        file_row.addWidget(file_label)
+        file_row.addWidget(self.path_var)
+        file_row.addWidget(browse_button)
+
+        self.log_box = QTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setPlaceholderText("Analysis messages will appear here...")
+
+        layout.addLayout(file_row)
+        layout.addSpacing(4)
+        layout.addWidget(self.log_box)
+        self.setCentralWidget(frame)
+
+    def _choose_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Choose an audio file",
+            "",
+            "Audio files (*.wav *.flac *.mp3 *.ogg *.m4a *.aac *.aiff *.aif *.aifc);;All files (*)",
+        )
+        if ensure_ffmpeg(path):
+            self.path_var.setText(path)
 
     def _log(self, msg: str):
-        self.log_box.insert("end", msg + "\n")
-        self.log_box.see("end")
-        self.update_idletasks()
+        self.log_box.append(msg)
 
     def _log_async(self, msg: str):
-        self.after(0, lambda: self._log(msg))
+        QTimer.singleShot(0, lambda: self._log(msg))
 
     def _on_create(self):
-        path = self.path_var.get().strip()
+        path = self.path_var.text().strip()
         if not path:
-            messagebox.showwarning("Missing file", "Choose an audio file first.")
+            QMessageBox.warning(self, "Missing file", "Choose an audio file first.")
             return
         p = Path(path)
 
@@ -121,10 +178,13 @@ class App(tk.Tk):
                 tb = "".join(traceback.format_exception(e))
                 def show_err():
                     self._log(f"! Error:\n{tb}")
-                    messagebox.showerror("Error", str(e))
-                self.after(0, show_err)
+                    QMessageBox.critical(self, "Error", str(e))
+                QTimer.singleShot(0, show_err)
 
         threading.Thread(target=worker, daemon=True).start()
 
 if __name__ == "__main__":
-    App().mainloop()
+    app = QApplication([])
+    window = App()
+    window.show()
+    app.exec()

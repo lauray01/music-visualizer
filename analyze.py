@@ -2,9 +2,11 @@ import librosa
 import librosa.display
 import matplotlib.pyplot as plt
 import numpy as np
-from demo import ensure_ffmpeg
+from utils import ensure_ffmpeg
 from pathlib import Path
 
+
+# ---------- Analysis ----------
 
 def analyze(audio_path: Path, log_cb=print):
     # Ensure FFmpeg is reachable for compressed formats (safe to call always)
@@ -44,6 +46,6 @@ def analyze(audio_path: Path, log_cb=print):
     #since the spectrogram is a 2D array where the first dimension corresponds to frequency and the second dimension corresponds to time, we can define a function to get the decibel value at a specific time and frequency
     def get_decibel(target_time, frequency):
         return spectrogram[int(frequency * frequencies_index_ratio), int(target_time * time_index_ratio)]
-    
-    
-    
+
+
+
