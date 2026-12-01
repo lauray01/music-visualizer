@@ -1,51 +1,64 @@
-import librosa
-import librosa.display
-import matplotlib.pyplot as plt
-import numpy as np
-from utils import ensure_ffmpeg
+from dataclasses import dataclass
 from pathlib import Path
+
+import librosa
+import numpy as np
+from PySide6.QtCore import QThread, Signal
+
+from utils import FFMPEG_REQUIRED_EXTENSIONS, ensure_ffmpeg
 
 
 # ---------- Analysis ----------
 
-def analyze(audio_path: Path, log_cb=print):
-    # Ensure FFmpeg is reachable for compressed formats (safe to call always)
-    ensure_ffmpeg(log_cb)
 
+@dataclass(frozen=True)
+class AudioAnalysis:
+    samples: np.ndarray
+    sample_rate: int
+    spectrogram_db: np.ndarray
+    frequencies: np.ndarray
+    times: np.ndarray
+
+
+def analyze(audio_path: Path, log_cb=print) -> AudioAnalysis:
     audio_path = audio_path.expanduser().resolve(strict=True)
-    out_dir = audio_path.parent
-    out_prefix = audio_path.stem
+    if audio_path.suffix.lower() in FFMPEG_REQUIRED_EXTENSIONS and not ensure_ffmpeg(log_cb):
+        raise RuntimeError("FFmpeg and ffprobe are required to decode this audio format.")
 
-    def out(name: str) -> Path:
-        return out_dir / f"{out_prefix}_{name}.png"
+    log_cb(f"[i] Loading audio: {audio_path}")
+    samples, sample_rate = librosa.load(str(audio_path), sr=None, mono=True)
+    if samples.size == 0:
+        raise ValueError("The selected audio file contains no audio samples.")
 
-    log_cb(f"[i] Audio: {audio_path}")
-    log_cb(f"[i] Output dir: {out_dir}")
+    n_fft = 2048
+    hop_length = 512
+    stft = np.abs(librosa.stft(samples, n_fft=n_fft, hop_length=hop_length))
+    spectrogram_db = librosa.amplitude_to_db(stft, ref=np.max)
+    frequencies = librosa.fft_frequencies(sr=sample_rate, n_fft=n_fft)
+    times = librosa.frames_to_time(
+        np.arange(spectrogram_db.shape[1]),
+        sr=sample_rate,
+        hop_length=hop_length,
+    )
+    log_cb("[i] Analysis ready.")
+    return AudioAnalysis(samples, sample_rate, spectrogram_db, frequencies, times)
 
-    # getting information about the audio file
-    y, sr = librosa.load(str(audio_path), sr=None, mono=True)
 
-    stft = np.abs(librosa.stft(y, hop_length=512, n_fft=2048*4)) # * 4 for better resolution
-    
-    spectrogram = librosa.amplitude_to_db(stft, ref=np.max)
-    
-    librosa.display.specshow(spectrogram, sr=sr, hop_length=512, x_axis='time', y_axis='log')
-    plt.title('Spectrogram')
-    plt.colorbar(format='%+2.0f dB')
-    plt.tight_layout()
-    plt.show()
-    
-    #frequencies
-    frequencies = librosa.core.fft_frequencies(sr=sr, n_fft=2048*4)
-    
-    #an array of time values corresponding to each frame in the STFT
-    times = librosa.core.frames_to_time(np.arange(spectrogram.shape[1]), sr=sr, hop_length=512, n_fft=2048*4)
-    time_index_ratio = len(times) / times[len(times)-1]  # ratio of time index to actual time in seconds we can do this because the sample rate is constant
-    frequencies_index_ratio = len(frequencies)/frequencies[len(frequencies)-1]
-    
-    #since the spectrogram is a 2D array where the first dimension corresponds to frequency and the second dimension corresponds to time, we can define a function to get the decibel value at a specific time and frequency
-    def get_decibel(target_time, frequency):
-        return spectrogram[int(frequency * frequencies_index_ratio), int(target_time * time_index_ratio)]
+class AnalysisWorker(QThread):
+    analysis_ready = Signal(object)
+    message = Signal(str)
+    failed = Signal(str)
 
+    def __init__(self, audio_path: Path):
+        super().__init__()
+        self.audio_path = audio_path
+
+    def run(self):
+        try:
+            result = analyze(self.audio_path, log_cb=self.message.emit)
+        except Exception as error:
+            self.failed.emit(str(error))
+        else:
+            self.analysis_ready.emit(result)
 
 

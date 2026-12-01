@@ -3,6 +3,9 @@ from pathlib import Path
 
 # ---------- FFmpeg discovery (for MP3/OGG/M4A via audioread) ----------
 
+FFMPEG_REQUIRED_EXTENSIONS = {".mp3", ".ogg", ".m4a", ".aac"}
+
+
 def _bundle_dir() -> Path:
     if getattr(sys, "_MEIPASS", None):  # PyInstaller onefile/onedir
         return Path(sys._MEIPASS)
@@ -41,8 +44,13 @@ def ensure_ffmpeg(log=print) -> bool:
 
     def _ok(cmd):
         try:
-            subprocess.run([cmd, "-version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3)
-            return True
+            result = subprocess.run(
+                [cmd, "-version"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=3,
+            )
+            return result.returncode == 0
         except Exception:
             return False
 

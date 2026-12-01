@@ -1,4 +1,4 @@
-import os, sys, stat, shutil, subprocess, threading, traceback
+import sys
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -14,11 +14,10 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTextEdit,
 )
-from PySide6.QtCore import QTimer
-# button, file selector, messages
 
-from utils import ensure_ffmpeg
-import analyze
+from analyze import AnalysisWorker, AudioAnalysis
+from analysis_window import AnalysisWindow
+from utils import FFMPEG_REQUIRED_EXTENSIONS, ensure_ffmpeg
 
 
 APP_TITLE = "UP Audio Visualizer"
@@ -38,67 +37,19 @@ class App(QMainWindow):
         self.setWindowTitle(APP_TITLE)
         self.resize(860, 520)
         self.setMinimumSize(680, 420)
-        self.setStyleSheet("""
-            QMainWindow {
-                background: #101719;
-            }
-            QMenuBar {
-                background: #101719;
-                color: #d9e7e5;
-                padding: 6px 10px;
-            }
-            QMenuBar::item:selected, QMenu::item:selected {
-                background: #1d3839;
-                color: #7de2d1;
-            }
-            QMenu {
-                background: #172326;
-                color: #d9e7e5;
-                border: 1px solid #2b4447;
-                padding: 6px;
-            }
-            QLabel#eyebrow {
-                color: #7de2d1;
-                font-size: 11px;
-                font-weight: 700;
-            }
-            QLabel#title {
-                color: #f0f7f5;
-                font-size: 28px;
-                font-weight: 700;
-            }
-            QLabel#subtitle, QLabel#field_label {
-                color: #91a8a7;
-                font-size: 13px;
-            }
-            QLineEdit, QTextEdit {
-                background: #172326;
-                color: #e8f3f1;
-                border: 1px solid #2b4447;
-                border-radius: 8px;
-                padding: 10px;
-                selection-background-color: #2d817b;
-            }
-            QLineEdit:focus, QTextEdit:focus {
-                border: 1px solid #55c9b9;
-            }
-            QPushButton {
-                background: #55c9b9;
-                color: #0c1b1c;
-                border: none;
-                border-radius: 8px;
-                padding: 10px 18px;
-                font-weight: 700;
-            }
-            QPushButton:hover {
-                background: #7de2d1;
-            }
-            QPushButton:pressed {
-                background: #3ba99d;
-            }
-        """)
+        if getattr(sys, "_MEIPASS", None):
+            style_dir = Path(sys._MEIPASS)
+        elif getattr(sys, "frozen", False):
+            style_dir = Path(sys.executable).resolve().parent
+        else:
+            style_dir = Path(__file__).resolve().parent
+        self.setStyleSheet((style_dir / "style.qss").read_text(encoding="utf-8"))
         self._build_menu()
         self._build_ui()
+        self._analysis_worker: AnalysisWorker | None = None
+        self._analysis_window: AnalysisWindow | None = None
+        self._selected_path: Path | None = None
+        self._can_analyze = False
 
     def _build_menu(self):
         help_menu = self.menuBar().addMenu("Help")
@@ -131,17 +82,24 @@ class App(QMainWindow):
         file_label.setObjectName("field_label")
         self.path_var = QLineEdit()
         self.path_var.setPlaceholderText("Choose a WAV, MP3, FLAC or OGG file")
+        self.path_var.setReadOnly(True)
         browse_button = QPushButton("Browse")
         browse_button.clicked.connect(self._choose_file)
+        self.browse_button = browse_button
         file_row.addWidget(file_label)
         file_row.addWidget(self.path_var)
         file_row.addWidget(browse_button)
+
+        self.start_button = QPushButton("Start Analysis")
+        self.start_button.setVisible(False)
+        self.start_button.clicked.connect(self._on_start_analysis)
 
         self.log_box = QTextEdit()
         self.log_box.setReadOnly(True)
         self.log_box.setPlaceholderText("Analysis messages will appear here...")
 
         layout.addLayout(file_row)
+        layout.addWidget(self.start_button)
         layout.addSpacing(4)
         layout.addWidget(self.log_box)
         self.setCentralWidget(frame)
@@ -153,35 +111,54 @@ class App(QMainWindow):
             "",
             "Audio files (*.wav *.flac *.mp3 *.ogg *.m4a *.aac *.aiff *.aif *.aifc);;All files (*)",
         )
-        if ensure_ffmpeg(path):
+        if path:
             self.path_var.setText(path)
+            self._selected_path = Path(path)
+            needs_ffmpeg = self._selected_path.suffix.lower() in FFMPEG_REQUIRED_EXTENSIONS
+            self._can_analyze = not needs_ffmpeg or ensure_ffmpeg(self._log)
+            if not needs_ffmpeg:
+                self._log("[i] This audio format does not require FFmpeg.")
+            self.start_button.setVisible(self._can_analyze)
+            self.start_button.setEnabled(self._can_analyze)
 
     def _log(self, msg: str):
         self.log_box.append(msg)
 
-    def _log_async(self, msg: str):
-        QTimer.singleShot(0, lambda: self._log(msg))
-
-    def _on_create(self):
-        path = self.path_var.text().strip()
-        if not path:
-            QMessageBox.warning(self, "Missing file", "Choose an audio file first.")
+    def _on_start_analysis(self):
+        if self._selected_path is None or not self._can_analyze:
             return
-        p = Path(path)
+        if self._analysis_worker is not None and self._analysis_worker.isRunning():
+            return
 
-        def worker():
-            try:
-                self._log_async("- Running...")
-                analyze(p, log_cb=self._log_async)
-                self._log_async("- Done.")
-            except Exception as e:
-                tb = "".join(traceback.format_exception(e))
-                def show_err():
-                    self._log(f"! Error:\n{tb}")
-                    QMessageBox.critical(self, "Error", str(e))
-                QTimer.singleShot(0, show_err)
+        self.start_button.setEnabled(False)
+        self.start_button.setText("Analyzing...")
+        self.browse_button.setEnabled(False)
+        self._analysis_worker = AnalysisWorker(self._selected_path)
+        self._analysis_worker.message.connect(self._log)
+        self._analysis_worker.analysis_ready.connect(self._show_analysis)
+        self._analysis_worker.failed.connect(self._analysis_failed)
+        self._analysis_worker.finished.connect(self._analysis_finished)
+        self._analysis_worker.finished.connect(self._analysis_worker.deleteLater)
+        self._analysis_worker.start()
 
-        threading.Thread(target=worker, daemon=True).start()
+    def _show_analysis(self, result: AudioAnalysis):
+        if self._analysis_window is not None:
+            self._analysis_window.close()
+        self._analysis_window = AnalysisWindow(self._selected_path, result)
+        self._analysis_window.show()
+        self._analysis_window.raise_()
+        self._analysis_window.activateWindow()
+        self._log("[i] Analysis window ready. Press Play to start the track.")
+
+    def _analysis_failed(self, message: str):
+        self._log(f"[!] Analysis failed: {message}")
+        QMessageBox.critical(self, "Analysis failed", message)
+
+    def _analysis_finished(self):
+        self.start_button.setText("Start Analysis")
+        self.start_button.setEnabled(self._can_analyze)
+        self.browse_button.setEnabled(True)
+        self._analysis_worker = None
 
 if __name__ == "__main__":
     app = QApplication([])

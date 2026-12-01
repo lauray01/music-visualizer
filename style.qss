@@ -1,0 +1,64 @@
+QMainWindow {
+    background: #0b0714;
+}
+QMenuBar {
+    background: #0b0714;
+    color: #cfc6ee;
+    padding: 6px 10px;
+    border-bottom: 1px solid #2a1b4d;
+}
+QMenuBar::item:selected, QMenu::item:selected {
+    background: #2a1450;
+    color: #ff4fd8;
+}
+QMenu {
+    background: #140d26;
+    color: #cfc6ee;
+    border: 1px solid #3b2470;
+    padding: 6px;
+}
+QLabel#eyebrow {
+    color: #00e5ff;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 3px;
+}
+QLabel#title {
+    color: #ff4fd8;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: 2px;
+}
+QLabel#subtitle, QLabel#field_label {
+    color: #8a7bb8;
+    font-size: 13px;
+}
+QLineEdit, QTextEdit {
+    background: #140d26;
+    color: #f0eaff;
+    border: 1px solid #3b2470;
+    border-radius: 8px;
+    padding: 10px;
+    selection-background-color: #b026c9;
+}
+QLineEdit:focus, QTextEdit:focus {
+    border: 1px solid #00e5ff;
+}
+QPushButton {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0 #ff2fb9, stop:1 #7a3cff);
+    color: #ffffff;
+    border: 1px solid #ff4fd8;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-weight: 700;
+}
+QPushButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                                stop:0 #ff5fd0, stop:1 #00e5ff);
+    border: 1px solid #00e5ff;
+}
+QPushButton:pressed {
+    background: #5b1fb3;
+    border: 1px solid #ff4fd8;
+}
